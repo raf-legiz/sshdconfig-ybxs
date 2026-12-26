@@ -49,9 +49,11 @@ while read -r _ _ _ addr _ proc; do
   found+=("$p")
   case $a in \[*) v6+=("$addr");; \*) v4+=("$addr"); v6+=("$addr");; *) v4+=("$addr");; esac
 done < <(ss -H -tlnp 2>/dev/null)
-echo "SSH порт: $(printf '%s\n' "${found[@]:-не найден}" | sort -u | paste -sd' ' -)"
-echo "IPv4: ${v4[*]:-не слушает}"
-echo "IPv6: ${v6[*]:-не слушает}"
+if command -v ss >/dev/null; then
+  echo "SSH порт: $(printf '%s\n' "${found[@]:-не найден}" | sort -u | paste -sd' ' -)"
+  echo "IPv4: ${v4[*]:-не слушает}"
+  echo "IPv6: ${v6[*]:-не слушает}"
+else count WARN; skip "нет команды ss"; fi
 
 # ---------- Настройки ----------
 title "Настройки SSH"
@@ -190,7 +192,8 @@ else
     while read -r cp _ host; do
       [ -n "$host" ] || continue
       key="${host##*:}/${cp#*/}|${cp%/*}"; a=${host%:*}
-      [[ $a == *:* ]] && { [[ $a == \[* ]] || a="[$a]"; a6[$key]=$a; } || a4[$key]=$a
+      [[ $a == *:* ]] && { [[ $a == \[* ]] || a="[$a]"; [[ -n ${a6[$key]:-} ]] && loopback "$a" || a6[$key]=$a; } \
+        || { [[ -n ${a4[$key]:-} ]] && loopback "$a" || a4[$key]=$a; }
     done < <(docker port "$name" 2>/dev/null)
     n=0
     for key in $(printf '%s\n' "${!a4[@]}" "${!a6[@]}" | sort -u); do
@@ -224,7 +227,7 @@ while read -r proto _ _ _ addr _ proc; do
   [[ ,${SVC[$key]:-}, == *",${name:-?},"* ]] || SVC[$key]+="${SVC[$key]:+,}${name:-?}"
 done < <(ss -H -tulnp 2>/dev/null)
 for key in "${!DPORT[@]}"; do [ -n "${ADDR[$key]:-}" ] || { ADDR[$key]=docker; SVC[$key]=docker; }; done
-RULES=$(grep -E ' (ALLOW|LIMIT|DENY|REJECT)' <<<"$U" | sed -E 's/ \([^)]*\)//g; s/ {2,}/\t/g')
+RULES=$(grep -E ' (ALLOW|LIMIT|DENY|REJECT)' <<<"$U" | grep -vE ' (ALLOW|LIMIT|DENY|REJECT) (OUT|FWD)' | sed -E 's/ \([^)]*\)//g; s/ {2,}/\t/g')
 declare -A USED=()
 row Порт Протокол Адрес Служба "Правило UFW" Откуда Статус
 for key in $(printf '%s\n' "${!ADDR[@]}" | sort -t/ -k2n -k1); do
@@ -244,6 +247,7 @@ for key in $(printf '%s\n' "${!ADDR[@]}" | sort -t/ -k2n -k1); do
     [ "$rule" = "нет правила" ] || continue
     case $act in ALLOW*|LIMIT*) rule=разрешён; from=$src;; *) rule=запрещён; from=$src;; esac
   done <<<"$RULES"
+  if [[ $rule == "нет правила" && $U == *"allow (incoming)"* ]]; then from=отовсюду; s=WARN; fi
   (( on )) || { rule="UFW выключен"; from=отовсюду; s=WARN; }
   svc=${SVC[$key]}
   if [ -n "${DPORT[$key]:-}" ]; then
